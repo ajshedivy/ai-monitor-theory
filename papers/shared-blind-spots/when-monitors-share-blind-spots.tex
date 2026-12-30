@@ -1,0 +1,246 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{fontspec}
+\usepackage{microtype,booktabs,enumitem,tikz,caption,xcolor,array}
+\usetikzlibrary{shapes.geometric,arrows.meta,calc}
+\definecolor{link}{HTML}{1F4E8C}
+\usepackage[colorlinks,allcolors=link,pdftitle={When Monitors Share Blind Spots: Overlap, Near Misses, and the Limits of Testing}]{hyperref}
+\usepackage[capitalise]{cleveref}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+\newtheorem{proposition}{Proposition}
+\theoremstyle{definition}\newtheorem{definition}{Definition}\newtheorem*{rulebox}{Near-miss rule}
+\theoremstyle{remark}\newtheorem*{remark}{Remark}
+\setlist{itemsep=2pt,topsep=4pt}
+\newcommand{\E}{\mathbb E}
+\title{When Monitors Share Blind Spots:\\Overlap, Near Misses, and the Limits of Testing}
+\author{Adam Shedivy\thanks{The proofs, formalization and text were drafted by Claude, an AI system. No human expert has reviewed them yet.}}
+\date{December 30, 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+\noindent A committee of AI safety monitors is only as good as its members are different. If they all miss the same behavior, adding members does not help, and training can learn to use that behavior. Earlier work bounded the risk from misses that are private to one monitor and left shared blind spots as an unmeasured term. This paper studies that term. First, we give the sharp bound on a committee's joint miss rate when only the miss rate and the pairwise correlation are known. It has a floor that no number of monitors removes. Second, we propose a \emph{near-miss rule}: stop training if $t$ or more of the $M$ monitors ever miss the same confirmed bad behavior. If training then ends without a stop, the chance of a false certificate is at most $r^{M-t}$, plus the chance that training reaches, without any warning, something that more than a fraction $r$ of similar monitors miss. This bound does not grow with the number of behaviors tried, and its rate is the best possible. Third, we show that random audits measure what fools every monitor, for any training method, and that no method based on votes and confirmed flags alone can detect it. All theorems are verified in Lean~4. Whether real monitors differ enough for the guarantees to be useful remains an empirical question.
+\end{abstract}
+
+\section{Introduction}
+\subsection{The problem}
+Developers use monitors to find bad behavior in AI systems, and they would like to use the same monitors to help train those systems. Training against a monitor can teach a model what the monitor misses. Baker et al.~\cite{baker} saw this happen: a model trained hard against a monitor kept misbehaving while the monitor's reports improved.
+
+A companion paper~\cite{partone} asks how far a monitor can be trusted after such training. Its rule is that a flag reaches training only if a reliable checker confirms it. For a committee of $M$ monitors drawn independently, each missing any given behavior with probability at most $p$, a bad model is wrongly passed with probability at most
+\begin{equation}\label{eq:one}
+\sigma+(N+1)\,p^{M},
+\end{equation}
+where $N$ is the number of bad behaviors tried in training. The term $\sigma$ is the chance that training finds a blind spot shared by all monitors. Adding monitors makes the second term tiny. It does nothing for $\sigma$, and the paper gave no way to estimate it.
+
+There are good reasons to think that $\sigma$ is not small. Wong, Engels and Nanda~\cite{wong} trained a model against one language model judge. Its accuracy fell by 43\%, and the accuracy of three judges that were never used in training fell by 30 to 34\%. Gupta and Jenner~\cite{obfusc} found that evading one monitor of a model's internal activity often carried over to others. Lee and Saxe~\cite{leesaxe} showed, in a solvable model, how monitors trained on harmful examples from one source all inherit the gaps of that source.
+
+\subsection{Three questions}
+\begin{enumerate}
+\item If monitors overlap to a known degree, how much does each extra monitor help? (\cref{sec:overlap})
+\item Can overlap be measured during training, even though training searches for the worst case? (\cref{sec:near,sec:audit})
+\item What can no test rule out? (\cref{sec:limits})
+\end{enumerate}
+
+\subsection{A small example}
+Suppose 24 monitors are built from one dataset. A typical cheat is missed by one monitor in twenty. During training, suppose a cheat is caught, but 10 of the 24 monitors missed it. The cheat was penalized, so the loop worked. The count is still alarming, because it shows that these monitors can miss the same thing at the same time. If training continues, it may soon find a cheat that all 24 miss.
+
+Aviation treats such an event as a \emph{near miss} and investigates it. We propose the same: stop as soon as 10 or more monitors miss a confirmed cheat. \Cref{thm:near} then says the following. If training is never stopped, the chance that a bad model is certified is at most $2^{-14}\approx0.006\%$, plus the chance that training goes straight to a cheat missed by more than half of all such monitors, without any near miss first. It does not matter how many cheats training tried. By \cref{prop:alarm}, 52,000 typical cheats can be tried before the risk of a needless stop reaches 1\%.
+
+\subsection{Contributions}
+\begin{enumerate}
+\item \textbf{A sharp overlap bound} (\cref{thm:pair}). With miss rate $p$ and pair correlation $\rho$, no number of monitors can be guaranteed to bring the joint miss rate below $\rho p/(1-p+\rho p)$. Building the committee from several independent sources does (\cref{prop:line}).
+\item \textbf{The near-miss theorem} (\cref{thm:near}). It turns the overlap seen in training into a guarantee that needs neither a known miss rate nor a limit on the number of attempts.
+\item \textbf{An audit theorem} (\cref{thm:audit}) that measures harm missed by every monitor, for every training method, with a stated margin of error.
+\item \textbf{Matching limits} (\cref{thm:limits}) on what votes and audits can show.
+\end{enumerate}
+Everything is proved for training methods with no computational limits, so it applies to any training algorithm.
+
+\section{Background and related work}\label{sec:related}
+\paragraph{Diverse software versions.} The same problem arose in the 1980s for safety-critical software, where several teams wrote versions of one program. Knight and Leveson~\cite{knight} found that independently written versions failed together substantially more often than independence predicts. Eckhardt and Lee~\cite{eckhardt} explained this with a model in which some inputs are harder for everyone. Littlewood and Miller~\cite{littlewood} showed that forcing teams to use different methods can lower the joint failure rate. Our model of overlap in \cref{sec:overlap} is of this type. These models use a fixed distribution of inputs. In our setting, training chooses the inputs in order to find joint failures.
+
+\paragraph{Limits of testing.} Butler and Finelli~\cite{butler} argued that the reliability needed for life-critical software cannot be established by testing, and that independence of versions cannot be justified by experiment at that level. \Cref{thm:limits} makes the corresponding point for monitors. A related method, capture--recapture, estimates how many software errors all reviewers missed from the overlap between the errors they found. Chun~\cite{chun} extends it to correlated reviewers. Such estimates rest on a model of the dependence, which the data on found errors alone cannot confirm.
+
+\paragraph{Correlated AI monitors.} Koran et al.~\cite{koran} find that diverse ensembles of monitors beat ensembles of identical ones. Jha~\cite{jha} finds that average correlation between monitors is a poor guide to what an ensemble gains, and found no measurable benefit from mixing base models in one setting. That is a caution for \cref{prop:line}: different origins do not guarantee different misses. Zanolini~\cite{zanolini} measures which AI approval monitors are fooled together and uses rules from distributed computing. Molnar~\cite{molnar} applies reliability theory, including common-cause failures, to AI control. Bhardwaj et al.~\cite{bhardwaj} certify agent systems from measured joint outcomes without assuming independence, for independent and identically distributed tasks. Pandey~\cite{pandey} derives floors for correlated failures in layered defenses; we read only the summary of that preprint. The parts of these papers that we read do not give a guarantee against training that adapts to the monitors, which is our subject.
+
+\section{Model}\label{sec:model}
+We keep the model of the companion paper~\cite{partone}. Training tests behaviors one at a time and finally outputs a model, called a policy. Behaviors are good or bad. Each monitor flags or passes a behavior, and accepts or rejects a policy. A flag is reported to training only if at least one committee member raises it and the checker confirms that the behavior is bad. Everything else is reported as a pass. Training may use its own randomness, which is independent of the monitors.
+
+\begin{definition}[Lineage]
+A \emph{lineage} $Z$ is everything the monitors have in common, such as training data, base model and design. Given $Z$, the committee members $K_1,\dots,K_M$ are independent draws from a distribution that depends on $Z$. The lineage may itself be random. For a behavior $x$, let $Q_Z(x)$ be the fraction of the lineage that misses $x$. For a policy $\pi$, let $Q_Z(\pi)$ be the fraction that wrongly passes it.
+\end{definition}
+Independence is assumed only after everything shared has been fixed. Two monitors from one lineage may still agree almost always. A shared blind spot is a behavior or policy with $Q_Z$ close to 1.
+
+A \emph{false certificate} is the event that training outputs a bad policy that every member passes, with no stop. As in the companion paper, a policy can be bad in any sense, as long as it is clear for each monitor whether it wrongly passes that policy.
+
+\section{How overlap limits a committee}\label{sec:overlap}
+\begin{theorem}[Any joint law]\label{thm:joint}
+Let the members depend on each other in any way. If all of them miss any given bad behavior, or wrongly pass any given bad policy, with probability at most $p_M$ outside a set $S$, then the probability of a false pass is at most
+\[\sigma+(N+1)\,p_M,\]
+where $\sigma$ is the probability that training reaches $S$.
+\end{theorem}
+\begin{proof}
+Treat the committee as one monitor drawn from the joint law. The confirmed-flag theorem of~\cite{partone} holds for every distribution of a single monitor.
+\end{proof}
+So independence is not needed as such. What matters is the joint miss rate $p_M$. Under the lineage model, $p_M$ is the largest value of $\E[Q_Z^M]$ over the behaviors and policies outside $S$. When members are independent it is $p^M$. In general it can be much larger, and the next theorem says by how much.
+
+\begin{theorem}[Pair overlap]\label{thm:pair}
+Suppose a behavior is missed by one member with probability at most $p<1$, and the misses of two members have correlation at most $\rho\in[0,1]$. Then all $M$ members miss it with probability at most
+\[B_M(p,\rho)=\frac{\rho p+(1-p)\,\bigl(p(1-\rho)\bigr)^{M}}{1-p+\rho p}.\]
+For every $p$, $\rho$ and $M$ there is a lineage distribution that attains this value.
+\end{theorem}
+\begin{proof}
+Write $Q=Q_Z(x)$, $a=p(1-\rho)$ and suppose first that $\E Q=p$. The correlation bound says $\E Q^2\le p^2+\rho p(1-p)$. Since $t^M$ minus its tangent at $a$ is $(t-a)^2$ times a polynomial with nonnegative coefficients, there are $s,g\ge0$ with
+\[t^M\;\le\;a^M+s(t-a)+g(t-a)^2\qquad(0\le t\le1),\]
+with equality at $t=a$ and $t=1$. Take expectations at $t=Q$. The right side depends only on $\E Q$ and $\E Q^2$, and increases with $\E Q^2$ because $g\ge0$, so it is largest when the correlation is exactly $\rho$. For that case consider the variable equal to 1 with probability $w=\rho p/(1-p+\rho p)$ and to $a$ otherwise. It has the right first two moments, and equality holds at both of its values. The right side therefore equals $w+(1-w)a^M=B_M(p,\rho)$, and the bound is attained. Finally, $w$ and $a$ both increase with $p$, so $B_M$ does too, which covers $\E Q<p$.
+\end{proof}
+The worst case has a plain meaning. With probability $w$ the whole lineage is blind to the behavior. Otherwise the members miss it independently, and slightly less often than $p$.
+
+\paragraph{The floor.} As $M$ grows, $B_M$ falls to $w=\rho p/(1-p+\rho p)$ and no further. With $p=10\%$ and $\rho=0.1$ the floor is $1/91\approx1.1\%$. In \cref{thm:joint} it is multiplied by $N+1$, so the guarantee is empty after 90 bad behaviors, however large the committee. Low correlation is therefore not enough. For a linear cost in $N$ to be acceptable, $\rho p$ must be small compared with $1/N$, which no realistic test could confirm.
+
+\begin{proposition}[Several lineages]\label{prop:line}
+Suppose that for each behavior, at most a fraction $\eta$ of lineages have more than a fraction $r$ of their members missing it. A committee with $m$ members from each of $s$ independent lineages misses it with probability at most $(r^m+\eta)^s$.
+\end{proposition}
+\begin{proof}
+For one lineage, $\E Q^m\le r^m\Pr[Q\le r]+\Pr[Q>r]\le r^m+\eta$. Lineages are independent, so the bounds multiply.
+\end{proof}
+Extra members from the same lineage help until $r^m$ is about $\eta$. After that, only new lineages help, and each one multiplies the risk by about $\eta$. This supports spending effort on different data, base models and designs instead of on more copies. The lineages must really be independent, and that is again an assumption. The next section removes the need for it.
+
+\section{The near-miss rule}\label{sec:near}
+The bounds above need the overlap as an input. During training, however, the overlap can be seen. Each time a flag is confirmed, we know that the behavior was bad, and we can count how many members missed it.
+\begin{rulebox}
+Fix $t$ with $1\le t<M$. Whenever the checker confirms a flag, count the members that missed the behavior. If the count is $t$ or more, stop and issue no certificate. Otherwise continue as before, and do not show the count to training. At the end, certify the policy only if all $M$ members pass it.
+\end{rulebox}
+For $r\in[0,1]$, let $\nu_r$ be the probability that, before any stop, training tests a bad behavior or outputs a policy with $Q_Z>r$. These are things that more than a fraction $r$ of the lineage in use misses.
+
+\begin{theorem}[Near misses]\label{thm:near}
+For every training method, every distribution of lineages and every $r$,
+\[\Pr[\text{false certificate}]\;\le\;\nu_r+r^{\,M-t}.\]
+\end{theorem}
+\begin{proof}
+Fix the lineage and training's randomness. As long as every bad behavior is flagged and there is no stop, training sees the same reports whoever the monitors are. It therefore meets a fixed sequence $x_1,x_2,\dots,x_n$ of bad behaviors and then outputs a fixed policy, which we call $x_{n+1}$.
+
+Suppose there is a false certificate and that nothing with $Q_Z>r$ was reached. Let $x_i$ be the first item in the sequence that all $M$ members miss. There is one: if all of $x_1,\dots,x_n$ are flagged, then the policy $x_{n+1}$ is passed by everyone. Since there was no stop, each earlier item was missed by fewer than $t$ members. So $x_i$ is also the \emph{first item missed by all of} $K_1,\dots,K_t$.
+
+This last description depends only on $K_1,\dots,K_t$. Condition on them. The item $x_i$ is now fixed, and the other $M-t$ members are still independent draws from the lineage. All of them must miss $x_i$, and since $Q_Z(x_i)\le r$ this has probability at most $r^{M-t}$. Averaging over $K_1,\dots,K_t$, the lineage and training's randomness gives the claim.
+\end{proof}
+Three features are worth noting. The bound does not contain $N$. It holds although nobody knows the miss rates. And it does not require the lineages, or the behaviors, to be independent of one another. The first $t$ members select a suspicious behavior, and the remaining $M-t$ act as a fresh jury for it.
+
+A run that receives a certificate under this rule would also have passed under the confirmed-flag rule alone, so by \eqref{eq:one} the bound improves to $\nu_r+\min\{r^{M-t},(N+1)\,r^{M}\}$. The rule thus acts as a cap of about $r^{-t}$ on the number of useful attempts.
+
+\begin{proposition}[Attained for $t=1$]\label{prop:tight}
+Let $r=1/n$ for a whole number $n\ge1$. There are $n$ equally likely monitors for which nothing has $Q_Z>r$, and a training method whose probability of a false certificate is at least $r^{M-1}$, for every choice of $t\ge1$.
+\end{proposition}
+\begin{proof}
+Let monitor $k$ miss only cheat $k$. Training tries the cheats in turn, and uses the first one that is reported as a pass, or the last cheat if none is. If all $M$ members are the same monitor, which has probability $n\cdot n^{-M}=r^{M-1}$, no near miss occurs and the final cheat is one that they all miss.
+\end{proof}
+\begin{remark}
+For $t\ge2$ the rate $r^{M-t}$ is also the best possible as $r\to0$. Let monitors be the points of a $t$-dimensional space over a field with $n=1/r$ elements, and let each cheat be a hyperplane, missed by the monitors on it. Every cheat is missed by a fraction $r$. Training tries all of them. In general position, $t$ random points determine one hyperplane, and the other $M-t$ lie on it with probability $r^{M-t}$. Degenerate positions, which could cause a stop on another hyperplane, have probability $O(r)$. So the false certificate has probability at least $r^{M-t}(1-O(r))$. This remark is not part of the Lean development.
+\end{remark}
+
+\subsection{The cost: needless stops}
+\begin{proposition}[False alarms]\label{prop:alarm}
+If every bad behavior that training meets is missed by at most a fraction $p$ of the lineage, and it meets at most $N$ of them, then the rule stops training with probability at most $N\binom Mt p^{t}$.
+\end{proposition}
+\begin{proof}
+For one behavior, some set of $t$ members must all miss it, and there are $\binom Mt$ such sets, each with probability at most $p^t$. Sum over the behaviors on the fixed sequence from the proof of \cref{thm:near}.
+\end{proof}
+\begin{table}[ht]\centering
+\caption{The near-miss rule in numbers. The third column is $r^{M-t}$ for $r=1/2$. The last is a number of bad behaviors that can be tried with at most a 1\% chance of a needless stop, if each is missed by at most 5\% of the lineage.}\label{tab:near}
+\begin{tabular}{rrrr}\toprule
+Monitors $M$ & Stop at $t$ & Private risk & Attempts allowed\\\midrule
+16 & 8 & 0.4\% & 19,000\\
+24 & 10 & 0.006\% & 52,000\\
+32 & 12 & 0.0001\% & 180,000\\\bottomrule
+\end{tabular}\end{table}
+A stop is not wasted. It shows that some behavior is missed by many monitors of this kind, and the behavior itself is known. The committee should then be rebuilt with that behavior in mind.
+
+\subsection{What remains}
+The term $\nu_r$ is smaller than the old $\sigma$ in two ways. It counts only what training reaches \emph{without a warning}, and its threshold $r$ can be set well below 1. If training moves gradually from cheats that few monitors miss to cheats that most miss, it is likely to pass through the range where near misses occur. Beyond bad luck of size $r^{M-t}$, the rule fails only if training jumps over that range. \Cref{thm:limits} shows that votes can never exclude this.
+
+\section{Audits measure what fools every monitor}\label{sec:audit}
+To see what every monitor misses, somebody must look at behavior that no monitor flagged. Let training consist of $T$ episodes. Let $u_i$ be the probability, given everything so far, that episode $i$ contains bad behavior that no monitor flags. Audit each unflagged episode with probability $a$, chosen by fresh randomness that training cannot predict. An audit means that the checker examines the episode.
+
+\begin{theorem}[Audits]\label{thm:audit}
+For every training method and every kind of monitor, and for every $s\ge0$,
+\[\Pr\Bigl[\text{no audit finds anything, and }\sum_{i\le T}u_i\ge s\Bigr]\;\le\;e^{-as}.\]
+So with probability at least $1-\delta$, either an audit finds harm that fooled every monitor, or $\sum_i u_i<\ln(1/\delta)/a$.
+\end{theorem}
+\begin{proof}
+Given the past, an audit finds something in episode $i$ with probability $a\,u_i$. The chance that it does not is $1-au_i\le e^{-au_i}$. Hence $\mathbf 1[\text{nothing found so far}]\cdot e^{a(u_1+\dots+u_i)}$ does not increase in expectation. It starts at 1. If nothing is found and the sum reaches $s$, it is at least $e^{as}$, and Markov's inequality gives the claim.
+\end{proof}
+Training may react to everything it sees, and the $u_i$ may depend on one another in any way. No miss rate, lineage or independence appears.
+
+\paragraph{From training to the released model.} If the model that is released is a checkpoint from a uniformly random episode of the run, its average rate of undetected harm on the training tasks is $\frac1T\sum_iu_i$. After a silent run this is below $\ln(1/\delta)/(aT)$ with confidence $1-\delta$. Here $aT$ is about the number of audits. Auditing only the finished model is the special case in which all $u_i$ are equal. With 10,000 audits and $\delta=1\%$ the bound is about $0.05\%$ of episodes.
+
+This is a direct measurement of overlap where it matters. It does not ask how often monitors miss the same things on some test set. It asks how often \emph{this} training process produced something they all miss.
+
+\section{What no test can rule out}\label{sec:limits}
+\begin{theorem}[Limits]\label{thm:limits}\leavevmode
+\begin{enumerate}[label=(\alph*)]
+\item Take two worlds that differ only in whether certain behaviors are bad, and suppose no committee member flags those behaviors. Then training receives the same reports in both worlds and outputs the same policy. The near-miss rule stops in both or in neither.
+\item Suppose a test audits $n$ independent episodes of a model and accepts whenever all are clean. If the model produces undetected harm with probability $u$ per episode, the test accepts it with probability at least $1-nu$.
+\end{enumerate}
+\end{theorem}
+\begin{proof}
+(a) A report differs between the worlds only for a behavior that is flagged and whose status differs, and by assumption there is none. The two runs agree step by step. (b) All $n$ episodes are clean with probability $(1-u)^n\ge1-nu$.
+\end{proof}
+Part (a) covers every method that looks only at votes and confirmed flags, however clever. In one world the unflagged behavior is harmless and the certificate is deserved. In the other it is not. A method that never examines unflagged behavior must treat them alike. More monitors of the same kind, better statistics and longer training do not change this.
+
+Part (b) shows that audits are the remedy and how far they reach. To reject a model with undetected harm at rate $u$ with probability $1-\delta$, a test that accepts clean records needs at least $(1-\delta)/u$ audits. By \cref{thm:audit}, about $\ln(1/\delta)/u$ are enough. The two agree up to the factor $\ln(1/\delta)$, so audits cannot be made much more efficient without further assumptions. Harm that occurs once in a billion episodes cannot be excluded by any feasible number of audits. For such harm, a guarantee has to come from the design of the monitors or from outside the monitoring loop.
+
+\section{Using the results}
+\begin{enumerate}
+\item Build the committee from several sources of data, base models and designs (\cref{prop:line}).
+\item Report only confirmed flags to training~\cite{partone}.
+\item Count the misses for each confirmed flag, keep the counts secret from training, and stop at a near miss (\cref{thm:near}).
+\item Audit a random sample of unflagged behavior throughout training, and state the resulting bound on undetected harm (\cref{thm:audit}).
+\item In a safety case, state $\nu_r$ as an open assumption: training did not jump, without warning, to something that most such monitors miss.
+\end{enumerate}
+The near-miss rule covers bad policies of any kind, including rare harm, but only as far as $\nu_r$ is small. Audits need no such assumption, but they see only harm that is frequent enough. The two are complementary.
+
+\section{Machine verification}\label{sec:lean}
+We formalized the results in the proof assistant Lean~4~\cite{lean}, on top of the formalization for the companion paper. The development uses no outside library, has no unproved steps, and depends only on Lean's three standard axioms. Lean's separate proof checker accepts it. The source is available as a separate file.
+
+\paragraph{What is verified.} All numbered theorems and propositions are covered: \cref{thm:joint,thm:pair,thm:near,thm:audit,thm:limits,prop:line,prop:tight,prop:alarm}. For \cref{thm:pair} this includes that the bound is attained and that it increases with $p$. The entries of the last column of \cref{tab:near} are checked too.
+
+\paragraph{How it is modeled.} Monitors, lineages in \cref{sec:overlap} and the outcomes of a training episode are finite sets. Probabilities may be real numbers, since only the rules of an ordered field are used. In \cref{thm:near} the lineage and training's randomness are arbitrary. The exponential enters through the laws $e^{x+y}=e^xe^y$ and $1+x\le e^x$.
+
+\paragraph{What is not verified.} The remark after \cref{prop:tight}, the combined bound with $\min\{r^{M-t},(N+1)r^M\}$, the step to a released checkpoint in \cref{sec:audit}, and the numerical examples in the text were checked by hand only.
+
+As a separate check, a program computed both sides of \cref{thm:near} exactly in 4,500 small random cases, and of \cref{thm:pair} in more than 300,000. It found no violations.
+
+\section{Limitations}
+\begin{itemize}
+\item \textbf{The unwarned term is not bounded.} We show that $\nu_r$ cannot be bounded from votes, not that it is small. If one step of training can discover a cheat that most monitors miss, the near-miss rule offers no protection.
+\item \textbf{The checker is assumed to be right.} It must recognize bad behavior, both when a flag is raised and in audits. Behavior too complex for the checker is outside the theory.
+\item \textbf{Members must be independent within the lineage.} Everything shared belongs to $Z$, so this can be arranged by drawing members with fresh random keys. If someone selects members after seeing how they vote, it fails.
+\item \textbf{Counts must stay secret.} If training learns the counts, it can steer away from near misses.
+\item \textbf{No experiments.} We have not tested whether near misses do precede complete misses for real monitors. The transfer results in~\cite{wong,obfusc} make this the most important question to test.
+\end{itemize}
+
+\paragraph{Novelty.} The moment bound behind \cref{thm:pair} is of a classical type, and the mixture model comes from work on software versions. \Cref{thm:audit} is a standard martingale argument applied to a new purpose, and \cref{thm:limits} is elementary. We regard \cref{thm:near} as the main contribution. We did not find it elsewhere, but our search was limited to a few hours.
+
+\paragraph{Review.} Claude, an AI system, wrote the proofs, the formalization and the text. No human expert has reviewed them yet. Lean confirms that the theorems follow from their definitions. It cannot confirm that the definitions describe real training.
+
+\begin{thebibliography}{99}\small\setlength{\itemsep}{2pt}
+\bibitem{partone} A. Shedivy. Trusting a Monitor After Training Against It: Reuse Bounds for AI Safety Certification. Companion paper, December 2026.
+\bibitem{baker} B. Baker et al. \href{https://arxiv.org/abs/2503.11926}{Monitoring Reasoning Models for Misbehavior and the Risks of Promoting Obfuscation}. arXiv:2503.11926, 2025.
+\bibitem{wong} A. Wong, J. Engels, N. Nanda. \href{https://arxiv.org/abs/2611.09828}{Designing Effective Monitor-Based Interventions for Mitigating Reward Hacking During RL}. arXiv:2611.09828, 2026.
+\bibitem{obfusc} R. Gupta, E. Jenner. \href{https://arxiv.org/abs/2506.14261}{RL-Obfuscation: Can Language Models Learn to Evade Latent-Space Monitors?} arXiv:2506.14261, 2025.
+\bibitem{leesaxe} S. Lee, A. Saxe. \href{https://arxiv.org/html/2612.35770}{When Safety Training Blinds the Monitor: Undetected Harm in a Solvable Model}. arXiv:2612.35770, 2026.
+\bibitem{knight} J. C. Knight, N. G. Leveson. \href{https://libraopen.lib.virginia.edu/public_view/jd472w463}{An Experimental Evaluation of the Assumption of Independence in Multiversion Programming}. \emph{IEEE Transactions on Software Engineering} 12(1), 96--109, 1986.
+\bibitem{eckhardt} D. E. Eckhardt, L. D. Lee. \href{https://ntrs.nasa.gov/citations/19850015006}{A Theoretical Basis for the Analysis of Redundant Software Subject to Coincident Errors}. NASA Technical Memorandum, 1985.
+\bibitem{littlewood} B. Littlewood, D. R. Miller. \href{https://ntrs.nasa.gov/citations/19900036555}{Conceptual Modeling of Coincident Failures in Multiversion Software}. \emph{IEEE Transactions on Software Engineering} 15, 1989.
+\bibitem{butler} R. W. Butler, G. B. Finelli. \href{https://ntrs.nasa.gov/citations/20040139817}{The Infeasibility of Quantifying the Reliability of Life-Critical Real-Time Software}. NASA Langley Research Center, 1991.
+\bibitem{chun} Y. H. Chun. \href{https://doi.org/10.1016/j.ejor.2005.06.023}{Estimating the Number of Undetected Software Errors via the Correlated Capture--Recapture Model}. \emph{European Journal of Operational Research}, 2005.
+\bibitem{koran} E. Koran et al. \href{https://arxiv.org/abs/2605.15377}{Ensemble Monitoring for AI Control: Diverse Signals Outweigh More Compute}. arXiv:2605.15377, 2026.
+\bibitem{jha} A. Jha. \href{https://arxiv.org/abs/2608.16190}{Decorrelation Is Not Complementarity: Skill, Not Lineage, Governs Trusted-Monitor Ensembles}. arXiv:2608.16190, 2026.
+\bibitem{zanolini} L. Zanolini. \href{https://arxiv.org/abs/2610.29178}{Correlated Failures of AI Approval Monitors}. arXiv:2610.29178, 2026.
+\bibitem{molnar} G. Molnar. \href{https://arxiv.org/abs/2609.26419}{Reliability Theory for AI Control}. arXiv:2609.26419, 2026.
+\bibitem{bhardwaj} V. P. Bhardwaj, G. Singh, A. P. Bhardwaj. \href{https://arxiv.org/abs/2608.12895}{Agent Behavioral Contracts II: Certifying Compositional Reliability Without Assuming Independence}. arXiv:2608.12895, 2026.
+\bibitem{pandey} Pandey. \href{https://doi.org/10.5281/zenodo.22505720}{A Generative Framework for Correlated Failure in Multi-Agent LLM Systems}. Preprint, 2026. Summary only.
+\bibitem{lean} L. de Moura, S. Ullrich. \href{https://link.springer.com/chapter/10.1007/978-3-030-79876-5_37}{The Lean 4 Theorem Prover and Programming Language}. CADE 2021.
+\end{thebibliography}
+\end{document}

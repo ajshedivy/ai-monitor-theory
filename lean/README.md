@@ -1,10 +1,15 @@
 # Lean proofs
 
-`MonitorReuse.lean` proves every numbered result in the [paper](../papers/trusting-a-monitor/trusting-a-monitor-white-paper.pdf). It uses plain Lean 4, with no outside library, no added axioms and no `sorry`.
+`MonitorReuse.lean` proves every numbered result in the [first paper](../papers/trusting-a-monitor/trusting-a-monitor-white-paper.pdf). `BlindSpots.lean` builds on it and does the same for the [second paper](../papers/shared-blind-spots/when-monitors-share-blind-spots.pdf). Both use plain Lean 4, with no outside library, no added axioms and no `sorry`.
 
 ```sh
-lean MonitorReuse.lean   # tested with Lean 4.33.0
+# tested with Lean 4.33.0
+lean -o MonitorReuse.olean MonitorReuse.lean
+LEAN_PATH=. lean -o BlindSpots.olean BlindSpots.lean
+LEAN_PATH=. leanchecker BlindSpots   # optional second check
 ```
+
+## First paper: `MonitorReuse.lean`
 
 | In the paper | In Lean |
 | --- | --- |
@@ -23,3 +28,20 @@ lean MonitorReuse.lean   # tested with Lean 4.33.0
 | Limits, Section 10 | `blind_spots_untestable` |
 
 The set of monitors is finite. Logarithms and exponentials enter through their basic laws, which are assumed as hypotheses and not proved for the real functions. Section 8 of the paper gives the details.
+
+## Second paper: `BlindSpots.lean`
+
+| In the paper | In Lean |
+| --- | --- |
+| Theorem 1, any joint law | `joint_bound` |
+| Theorem 2, pair overlap | `pair_moment`, `pair_monotone`, `pair_attained`, `pair_floor` |
+| Proposition 1, several lineages | `lineage_moment`, `lineages_bound` |
+| Theorem 3, near misses | `certified_forces`, `near_miss_fixed`, `near_miss_bound` |
+| Proposition 2, attained for t = 1 | `near_miss_attained` |
+| Proposition 3, false alarms | `count_tail`, `false_alarm` |
+| Table 1, last column | `table_near_miss` |
+| Theorem 4, audits | `audit_bound` |
+| Theorem 5(a) | `worlds_agree` |
+| Theorem 5(b) | `bernoulli`, `audits_needed` |
+
+Checked by hand only: the remark on t ≥ 2, the combined bound with a minimum, the step to a released checkpoint, and the numerical examples in the text.
